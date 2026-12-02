@@ -8,7 +8,7 @@
 | Status | Draft |
 | Tanggal | 2 Desember 2026 |
 | Pemilik | ExaFlow Engineering |
-| Terkait | `docs/prd-frontend.md`, `shared/contract/openapi.yaml` |
+| Terkait | `docs/prd-frontend.md`, `docs/configuration.md`, `shared/contract/openapi.yaml` |
 | Stack | Hono, TypeScript, Cloudflare Workers, Drizzle ORM, Supabase Postgres |
 
 ---
@@ -831,12 +831,14 @@ Jika Cloudinary gagal → `502 UPSTREAM_ERROR`; client menampilkan opsi coba lag
 | `JWT_ISSUER` | ya | `exaflow-api` |
 | `JWT_AUDIENCE` | ya | `exaflow-clients` |
 | `FIREBASE_PROJECT_ID` | ya | untuk issuer/audience |
+| `SEKOLAH_API_URL` | ya | `https://api-sekolah-indonesia.vercel.app/sekolah` (lookup NPSN) |
 | `CLOUDINARY_CLOUD_NAME` | ya | |
 | `CLOUDINARY_API_KEY` | ya | |
 | `CLOUDINARY_API_SECRET` | ya | |
 | `CORS_ORIGINS` | ya | dipisah koma |
 | `PUBLIC_API_AUTH_ENABLED` | tidak | default `true` |
 | `ENVIRONMENT` | ya | `production`/`staging` |
+| `FIREBASE_CREDENTIALS` | tidak | **opsional** — hanya jika memakai Firebase Admin SDK (custom claims/revoke). Verifikasi ID token memakai JWKS publik, jadi service account tidak wajib. Lihat `docs/configuration.md` §2.5 |
 
 ### 19.2 `wrangler.jsonc` (ringkas)
 
@@ -861,6 +863,41 @@ npx wrangler deploy
 
 - Custom domain: `api.exaflow.app`.
 - Staging: `api-staging.exaflow.app` + Supabase branch.
+
+### 19.4 Sumber kredensial (Supabase, Firebase, Cloudinary)
+
+Nilai kredensial **tidak ditulis di PRD**. Panduan lengkap ada di
+**`docs/configuration.md`**. Ringkasan:
+
+| Layanan | Variabel | Diambil dari | Disimpan di |
+|---|---|---|---|
+| Supabase | `DATABASE_URL` | Supabase → Project Settings → Database → Connection string (pooler, port 6543) | Cloudflare secret / Hyperdrive |
+| Firebase | `FIREBASE_PROJECT_ID` | Firebase Console → Project settings → General | Cloudflare secret |
+| Cloudinary | `CLOUDINARY_CLOUD_NAME` | Cloudinary Console → Dashboard → Product Environment Credentials | Cloudflare secret |
+| Cloudinary | `CLOUDINARY_API_KEY` | idem | Cloudflare secret |
+| Cloudinary | `CLOUDINARY_API_SECRET` | idem | Cloudflare secret |
+| JWT | `JWT_SECRET` | dibuat sendiri (random 48 byte) | Cloudflare secret |
+
+Perintah menyimpan secret:
+
+```powershell
+Set-Location E:\project\exaflow\exaflow-api
+npx wrangler secret put DATABASE_URL
+npx wrangler secret put JWT_SECRET
+npx wrangler secret put FIREBASE_PROJECT_ID
+npx wrangler secret put CLOUDINARY_CLOUD_NAME
+npx wrangler secret put CLOUDINARY_API_KEY
+npx wrangler secret put CLOUDINARY_API_SECRET
+```
+
+Catatan penting:
+
+- **Tidak perlu** membawa `storage/firebase_credentials.json` dari Laravel;
+  verifikasi ID token memakai JWKS publik.
+- `DATABASE_URL` untuk runtime memakai port **6543** (pooler); migrasi Drizzle
+  memakai port **5432** (direct).
+- Frontend tidak pernah memegang `DATABASE_URL`, `CLOUDINARY_API_SECRET`, atau
+  `JWT_SECRET`.
 
 ---
 

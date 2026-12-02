@@ -8,7 +8,7 @@
 | Status | Draft |
 | Tanggal | 2 Desember 2026 |
 | Pemilik | ExaFlow Engineering |
-| Terkait | `docs/prd-backend.md`, `shared/contract/openapi.yaml` |
+| Terkait | `docs/prd-backend.md`, `docs/configuration.md`, `shared/contract/openapi.yaml` |
 | Stack | Next.js 15 (App Router), React 19, TypeScript, Tailwind CSS, shadcn/ui |
 
 ---
@@ -534,6 +534,9 @@ Setiap halaman wajib menangani:
 | `NEXT_PUBLIC_FIREBASE_AUTH_DOMAIN` | `exaflow.firebaseapp.com` | |
 | `NEXT_PUBLIC_FIREBASE_PROJECT_ID` | `exaflow` | |
 | `NEXT_PUBLIC_FIREBASE_APP_ID` | `...` | |
+| `NEXT_PUBLIC_FIREBASE_MESSAGING_SENDER_ID` | `...` | Opsional |
+| `NEXT_PUBLIC_FIREBASE_STORAGE_BUCKET` | `exaflow.appspot.com` | Opsional |
+| `NEXT_PUBLIC_FIREBASE_MEASUREMENT_ID` | `G-XXXX` | Opsional |
 | `SESSION_COOKIE_NAME` | `exaflow_rt` | Opsional |
 
 ### 18.2 Deploy Vercel
@@ -551,6 +554,28 @@ Backend mengizinkan origin:
 - `https://www.exaflow.app`
 - `http://localhost:3000`
 - Preview Vercel (opsional, via pola env)
+
+### 18.4 Sumber kredensial Firebase
+
+Nilai kredensial **tidak ditulis di PRD**. Panduan lengkap (cara mengambil dari
+Firebase Console, mapping variabel lama → baru, dan tempat menyimpannya) ada di:
+
+**`docs/configuration.md` → bagian 2 (Firebase)**
+
+Ringkasnya:
+
+| Kebutuhan | Lokasi penyimpanan |
+|---|---|
+| Firebase Web Config | `exaflow-web/.env.local` (lokal) dan Vercel Environment Variables (produksi) |
+| Firebase Project ID (backend) | Cloudflare secret `FIREBASE_PROJECT_ID` |
+| Service account JSON | **tidak diperlukan** (verifikasi memakai JWKS) |
+
+Langkah singkat:
+
+1. Firebase Console → Project settings → General → Your apps (Web) → Config.
+2. Salin `apiKey`, `authDomain`, `projectId`, `appId` ke variabel `NEXT_PUBLIC_FIREBASE_*`.
+3. Aktifkan provider Google di Authentication → Sign-in method.
+4. Tambahkan domain `localhost`, `exaflow.app`, dan domain preview Vercel ke Authorized domains.
 
 ---
 

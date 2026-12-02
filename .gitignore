@@ -1,0 +1,30 @@
+# dependencies
+node_modules/
+
+# build output
+.next/
+dist/
+.wrangler/
+.turbo/
+
+# environment & secrets
+.env
+.env.*
+!.env.example
+!.env.*.example
+.dev.vars
+*.dev.vars
+!.dev.vars.example
+
+# generated env per app (hasil `npm run env:sync`)
+exaflow-web/.env.local
+exaflow-api/.dev.vars
+
+# firebase / certificates
+storage/firebase_credentials.json
+*.pem
+
+# misc
+.DS_Store
+Thumbs.db
+*.log

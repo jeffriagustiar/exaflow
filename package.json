@@ -1,0 +1,9 @@
+{
+  "name": "exaflow",
+  "version": "0.1.0",
+  "private": true,
+  "description": "ExaFlow monorepo — Next.js web, Hono API, Flutter mobile",
+  "scripts": {
+    "env:sync": "node scripts/sync-env.mjs"
+  }
+}
