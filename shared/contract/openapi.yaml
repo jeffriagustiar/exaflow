@@ -1,0 +1,1987 @@
+openapi: 3.0.3
+info:
+  title: ExaFlow API
+  version: 1.0.0
+  description: |
+    Kontrak API resmi ExaFlow (CBT / bank soal sekolah).
+
+    **Single source of truth** untuk backend (Hono di Cloudflare Workers) dan
+    frontend (Next.js di Vercel) serta mobile (Flutter).
+
+    Aturan umum:
+    - Semua field JSON memakai `snake_case` (sama dengan kolom database).
+    - Semua endpoint bisnis berada di bawah prefix `/api/v1`.
+    - Multi-tenant: `sekolah_id` **selalu** diambil dari JWT, tidak pernah dari body/query.
+    - Response sukses: `{ "data": ... }` (list menambahkan `meta`).
+    - Response gagal: `{ "error": { "code", "message", "details?" } }`.
+  contact:
+    name: ExaFlow Engineering
+  license:
+    name: Proprietary
+
+servers:
+  - url: https://api.exaflow.app/api/v1
+    description: Production (Cloudflare Workers)
+  - url: http://localhost:8787/api/v1
+    description: Local development
+
+tags:
+  - name: Health
+    description: Cek status layanan.
+  - name: Auth
+    description: Login Firebase, refresh token, profil.
+  - name: Schools
+    description: Lookup sekolah berdasarkan NPSN.
+  - name: Dashboard
+    description: Ringkasan statistik.
+  - name: Subjects
+    description: Mata pelajaran (admin).
+  - name: Classes
+    description: Kelas (turunan dari data siswa).
+  - name: Questions
+    description: Bank soal.
+  - name: Exams
+    description: Jadwal ujian.
+  - name: Students
+    description: Data siswa.
+  - name: Imports
+    description: Import soal & siswa (client-side parsing).
+  - name: Users
+    description: Kelola pengguna sekolah (admin).
+  - name: API Keys
+    description: API key publik per sekolah (admin).
+  - name: Public
+    description: Endpoint publik dengan API key.
+
+security:
+  - bearerAuth: []
+
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Health check
+      security: []
+      responses:
+        '200':
+          description: Layanan hidup.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+                  version:
+                    type: string
+                    example: 1.0.0
+
+  # ───────────────────────────── AUTH ─────────────────────────────
+  /auth/firebase:
+    post:
+      tags: [Auth]
+      summary: Tukar Firebase ID token menjadi JWT ExaFlow
+      description: |
+        Frontend/mobile login dengan Firebase (Google), lalu mengirim `id_token`
+        ke endpoint ini. Backend memverifikasi token, melakukan upsert user,
+        dan menerbitkan access token + refresh token.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FirebaseLoginRequest'
+      responses:
+        '200':
+          description: Login berhasil.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Perbarui access token
+      description: Refresh token dirotasi setiap kali dipakai (rotation + revoke token lama).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+      responses:
+        '200':
+          description: Token baru.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Logout dan revoke refresh token
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                refresh_token:
+                  type: string
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/me:
+    get:
+      tags: [Auth]
+      summary: Profil user yang sedang login
+      responses:
+        '200':
+          description: Data user.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  /auth/complete-profile:
+    post:
+      tags: [Auth]
+      summary: Lengkapi profil dan hubungkan ke sekolah
+      description: |
+        User pertama yang mendaftar pada sebuah sekolah otomatis menjadi `admin`.
+        User berikutnya menjadi `teacher`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompleteProfileRequest'
+      responses:
+        '200':
+          description: Profil tersimpan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /schools/lookup:
+    get:
+      tags: [Schools]
+      summary: Cari sekolah berdasarkan NPSN
+      parameters:
+        - name: npsn
+          in: query
+          required: true
+          schema:
+            type: string
+            maxLength: 30
+      responses:
+        '200':
+          description: Data sekolah ditemukan.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SchoolLookupEnvelope'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  # ─────────────────────────── DASHBOARD ──────────────────────────
+  /dashboard/summary:
+    get:
+      tags: [Dashboard]
+      summary: Ringkasan dashboard
+      description: Guru hanya melihat data miliknya; admin melihat seluruh sekolah.
+      responses:
+        '200':
+          description: Statistik ringkas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DashboardEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+  # ─────────────────────────── SUBJECTS ───────────────────────────
+  /subjects:
+    get:
+      tags: [Subjects]
+      summary: Daftar mata pelajaran
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+        - name: search
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Daftar mata pelajaran.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubjectListEnvelope'
+    post:
+      tags: [Subjects]
+      summary: Tambah mata pelajaran (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubjectInput'
+      responses:
+        '201':
+          description: Mata pelajaran dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubjectEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /subjects/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    put:
+      tags: [Subjects]
+      summary: Ubah mata pelajaran (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubjectInput'
+      responses:
+        '200':
+          description: Mata pelajaran diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubjectEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [Subjects]
+      summary: Hapus mata pelajaran (admin)
+      description: Ditolak jika masih memiliki soal.
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /subjects/{id}/toggle:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [Subjects]
+      summary: Aktifkan / nonaktifkan mata pelajaran (admin)
+      responses:
+        '200':
+          description: Status baru.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubjectEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ──────────────────────────── CLASSES ───────────────────────────
+  /classes:
+    get:
+      tags: [Classes]
+      summary: Daftar kelas
+      responses:
+        '200':
+          description: Daftar kelas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KelasListEnvelope'
+    post:
+      tags: [Classes]
+      summary: Tambah kelas
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KelasInput'
+      responses:
+        '201':
+          description: Kelas dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KelasEnvelope'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /classes/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    delete:
+      tags: [Classes]
+      summary: Hapus kelas
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ─────────────────────────── QUESTIONS ──────────────────────────
+  /questions:
+    get:
+      tags: [Questions]
+      summary: Daftar soal
+      description: |
+        Guru hanya melihat soal miliknya dan soal kolaboratif pada jadwal yang diampu.
+        Admin melihat seluruh soal sekolahnya.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+        - name: exam_id
+          in: query
+          schema: { type: integer }
+        - name: class_id
+          in: query
+          schema: { type: integer }
+        - name: subject_id
+          in: query
+          schema: { type: integer }
+        - name: keyword
+          in: query
+          schema: { type: string }
+        - name: difficulty
+          in: query
+          schema:
+            type: string
+            enum: [mudah, sedang, sulit]
+      responses:
+        '200':
+          description: Daftar soal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionListEnvelope'
+    post:
+      tags: [Questions]
+      summary: Buat soal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestionInput'
+      responses:
+        '201':
+          description: Soal dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /questions/bulk-delete:
+    post:
+      tags: [Questions]
+      summary: Hapus banyak soal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkIdsRequest'
+      responses:
+        '200':
+          description: Jumlah soal terhapus.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkResultEnvelope'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /questions/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    get:
+      tags: [Questions]
+      summary: Detail soal
+      responses:
+        '200':
+          description: Detail soal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Questions]
+      summary: Ubah soal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QuestionInput'
+      responses:
+        '200':
+          description: Soal diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [Questions]
+      summary: Hapus soal
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /questions/{id}/toggle-share:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [Questions]
+      summary: Aktifkan / nonaktifkan berbagi soal
+      responses:
+        '200':
+          description: Status berbagi baru.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /uploads/image:
+    post:
+      tags: [Questions]
+      summary: Upload gambar soal (base64) ke Cloudinary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImageUploadRequest'
+      responses:
+        '200':
+          description: URL gambar.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImageEnvelope'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '502':
+          $ref: '#/components/responses/BadGateway'
+
+  # ───────────────────────────── EXAMS ────────────────────────────
+  /exams:
+    get:
+      tags: [Exams]
+      summary: Daftar jadwal ujian
+      description: |
+        Guru hanya melihat jadwal aktif yang ditugaskan kepadanya.
+        Admin melihat semua jadwal sekolahnya.
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema:
+            type: string
+            enum: [active, inactive]
+      responses:
+        '200':
+          description: Daftar jadwal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExamListEnvelope'
+    post:
+      tags: [Exams]
+      summary: Buat jadwal ujian (admin)
+      description: |
+        Token 6 karakter dibuat otomatis. Jika `teacher_ids` kosong, semua admin
+        sekolah otomatis ditugaskan. `is_active` default `false`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamInput'
+      responses:
+        '201':
+          description: Jadwal dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExamEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /exams/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    get:
+      tags: [Exams]
+      summary: Detail jadwal ujian
+      responses:
+        '200':
+          description: Detail jadwal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExamEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Exams]
+      summary: Ubah jadwal ujian (admin)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExamInput'
+      responses:
+        '200':
+          description: Jadwal diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExamEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [Exams]
+      summary: Hapus jadwal ujian (admin)
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /exams/{id}/refresh-token:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [Exams]
+      summary: Buat ulang token ujian (admin)
+      responses:
+        '200':
+          description: Token baru.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /exams/{id}/toggle-status:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [Exams]
+      summary: Aktifkan / nonaktifkan jadwal (admin)
+      description: Tidak ada syarat jumlah soal. Status hanya mengatur visibilitas ke guru.
+      responses:
+        '200':
+          description: Status baru.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExamStatusEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /exams/{id}/questions:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    get:
+      tags: [Exams]
+      summary: Daftar soal pada jadwal
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+      responses:
+        '200':
+          description: Soal pada jadwal.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QuestionListEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /exams/{id}/questions/bulk-detach:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [Exams]
+      summary: Lepas banyak soal dari jadwal
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BulkIdsRequest'
+      responses:
+        '200':
+          description: Jumlah soal dilepas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BulkResultEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /exams/{id}/questions/{questionId}:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+      - name: questionId
+        in: path
+        required: true
+        schema: { type: integer }
+    delete:
+      tags: [Exams]
+      summary: Lepas satu soal dari jadwal
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ──────────────────────────── STUDENTS ──────────────────────────
+  /students:
+    get:
+      tags: [Students]
+      summary: Daftar siswa
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: kelas
+          in: query
+          schema: { type: string }
+      responses:
+        '200':
+          description: Daftar siswa.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudentListEnvelope'
+    post:
+      tags: [Students]
+      summary: Tambah siswa
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudentInput'
+      responses:
+        '201':
+          description: Siswa dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudentEnvelope'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /students/import:
+    post:
+      tags: [Imports]
+      summary: Import siswa dari baris JSON (hasil parsing Excel di client)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportStudentsRequest'
+      responses:
+        '200':
+          description: Hasil import.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResultEnvelope'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /students/import/template:
+    get:
+      tags: [Imports]
+      summary: Unduh template Excel siswa
+      responses:
+        '200':
+          description: File .xlsx
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+
+  /students/{id}:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    get:
+      tags: [Students]
+      summary: Detail siswa
+      responses:
+        '200':
+          description: Detail siswa.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudentEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    put:
+      tags: [Students]
+      summary: Ubah siswa
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StudentInput'
+      responses:
+        '200':
+          description: Siswa diperbarui.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StudentEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [Students]
+      summary: Hapus siswa (permanen)
+      responses:
+        '200':
+          $ref: '#/components/responses/Message'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  # ──────────────────────────── IMPORTS ──────────────────────────
+  /imports/questions:
+    post:
+      tags: [Imports]
+      summary: Import soal dari baris JSON (Excel/Word sudah di-parse di client)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ImportQuestionsRequest'
+      responses:
+        '200':
+          description: Hasil import.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportResultEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+
+  /imports:
+    get:
+      tags: [Imports]
+      summary: Riwayat import milik user
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+      responses:
+        '200':
+          description: Riwayat import.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImportListEnvelope'
+
+  /imports/templates/excel:
+    get:
+      tags: [Imports]
+      summary: Unduh template Excel soal
+      responses:
+        '200':
+          description: File .xlsx
+          content:
+            application/vnd.openxmlformats-officedocument.spreadsheetml.sheet:
+              schema:
+                type: string
+                format: binary
+
+  /imports/templates/word:
+    get:
+      tags: [Imports]
+      summary: Unduh template Word soal (dengan gambar)
+      responses:
+        '200':
+          description: File .docx
+          content:
+            application/vnd.openxmlformats-officedocument.wordprocessingml.document:
+              schema:
+                type: string
+                format: binary
+
+  # ───────────────────────────── USERS ───────────────────────────
+  /users:
+    get:
+      tags: [Users]
+      summary: Daftar pengguna sekolah (admin)
+      parameters:
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PerPage'
+        - name: search
+          in: query
+          schema: { type: string }
+        - name: role
+          in: query
+          schema:
+            type: string
+            enum: [admin, teacher]
+      responses:
+        '200':
+          description: Daftar pengguna.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserListEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /users/{id}/make-admin:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [Users]
+      summary: Jadikan pengguna sebagai admin (admin)
+      responses:
+        '200':
+          description: Pengguna menjadi admin.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /users/{id}/demote-admin:
+    parameters:
+      - $ref: '#/components/parameters/IdPath'
+    post:
+      tags: [Users]
+      summary: Turunkan admin menjadi guru (admin)
+      description: Ditolak jika tersisa hanya satu admin di sekolah.
+      responses:
+        '200':
+          description: Pengguna menjadi guru.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  # ──────────────────────────── API KEYS ─────────────────────────
+  /api-keys:
+    get:
+      tags: [API Keys]
+      summary: Lihat API key sekolah (admin)
+      responses:
+        '200':
+          description: API key aktif (null jika belum dibuat).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api-keys/generate:
+    post:
+      tags: [API Keys]
+      summary: Buat API key sekolah (admin)
+      responses:
+        '201':
+          description: API key dibuat.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api-keys/regenerate:
+    post:
+      tags: [API Keys]
+      summary: Buat ulang API key sekolah (admin)
+      description: Key lama langsung tidak berlaku.
+      responses:
+        '200':
+          description: API key baru.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKeyEnvelope'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  # ──────────────────────────── PUBLIC ───────────────────────────
+  /public/students:
+    get:
+      tags: [Public]
+      summary: Data siswa untuk integrasi eksternal
+      description: |
+        Diakses dengan API key per sekolah. Data yang dikembalikan sudah
+        dipetakan ke nama field bahasa Indonesia.
+      security:
+        - schoolApiKey: []
+        - bearerAuth: []
+      parameters:
+        - name: kelas
+          in: query
+          schema: { type: string }
+        - name: nisn
+          in: query
+          schema: { type: string }
+        - name: nama
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 50
+            default: 5
+      responses:
+        '200':
+          description: Daftar siswa.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PublicStudentListEnvelope'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+    schoolApiKey:
+      type: apiKey
+      in: header
+      name: X-API-Key
+
+  parameters:
+    Page:
+      name: page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PerPage:
+      name: per_page
+      in: query
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 15
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: integer
+
+  responses:
+    Message:
+      description: Operasi berhasil.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/MessageEnvelope'
+    Unauthorized:
+      description: Token tidak ada / tidak valid / kedaluwarsa.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Forbidden:
+      description: Tidak punya akses ke resource ini.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    NotFound:
+      description: Resource tidak ditemukan.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Conflict:
+      description: Operasi tidak diizinkan karena aturan bisnis.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ValidationError:
+      description: Validasi gagal.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    BadGateway:
+      description: Layanan eksternal gagal (mis. Cloudinary).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+
+  schemas:
+    # ── Envelope ──────────────────────────────────────────────
+    ErrorDetail:
+      type: object
+      properties:
+        field:
+          type: string
+        message:
+          type: string
+
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: VALIDATION_ERROR
+            message:
+              type: string
+              example: Data yang dikirim tidak valid.
+            details:
+              type: array
+              items:
+                $ref: '#/components/schemas/ErrorDetail'
+
+    MessageEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            message:
+              type: string
+            success:
+              type: boolean
+
+    PaginationMeta:
+      type: object
+      properties:
+        page:
+          type: integer
+          example: 1
+        per_page:
+          type: integer
+          example: 15
+        total:
+          type: integer
+          example: 120
+        last_page:
+          type: integer
+          example: 8
+
+    # ── Auth ──────────────────────────────────────────────────
+    FirebaseLoginRequest:
+      type: object
+      required: [id_token]
+      properties:
+        id_token:
+          type: string
+          description: Firebase ID token dari hasil login Google.
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+
+    AuthSession:
+      type: object
+      required: [access_token, refresh_token, token_type, expires_in, user]
+      properties:
+        access_token:
+          type: string
+        refresh_token:
+          type: string
+        token_type:
+          type: string
+          example: Bearer
+        expires_in:
+          type: integer
+          description: Masa berlaku access token dalam detik.
+          example: 900
+        requires_profile_completion:
+          type: boolean
+        user:
+          $ref: '#/components/schemas/User'
+
+    AuthEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/AuthSession'
+
+    # ── Master data ───────────────────────────────────────────
+    Sekolah:
+      type: object
+      properties:
+        id: { type: integer }
+        uuid: { type: string, format: uuid }
+        npsn: { type: string }
+        sekolah: { type: string }
+        bentuk: { type: string, nullable: true }
+        status: { type: string, nullable: true }
+        alamat_jalan: { type: string, nullable: true }
+        propinsi: { type: string, nullable: true }
+        kabupaten_kota: { type: string, nullable: true }
+        kecamatan: { type: string, nullable: true }
+        lintang: { type: string, nullable: true }
+        bujur: { type: string, nullable: true }
+
+    User:
+      type: object
+      required: [id, name, email, role, profile_completed]
+      properties:
+        id: { type: integer }
+        uuid: { type: string, format: uuid }
+        name: { type: string }
+        email: { type: string, format: email }
+        phone: { type: string, nullable: true }
+        address: { type: string, nullable: true }
+        date_of_birth: { type: string, format: date, nullable: true }
+        gender:
+          type: string
+          nullable: true
+          enum: [male, female, other]
+        profile_photo_url: { type: string, nullable: true }
+        role:
+          type: string
+          enum: [admin, teacher]
+        sekolah_id: { type: integer, nullable: true }
+        profile_completed: { type: boolean }
+        sekolah:
+          $ref: '#/components/schemas/Sekolah'
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    UserEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/User'
+
+    UserListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    CompleteProfileRequest:
+      type: object
+      required: [name, phone, npsn, address]
+      properties:
+        name:
+          type: string
+          maxLength: 255
+        phone:
+          type: string
+          pattern: '^[0-9]{10,12}$'
+          description: 10-12 digit angka.
+        npsn:
+          type: string
+          maxLength: 30
+        address:
+          type: string
+          maxLength: 500
+        date_of_birth:
+          type: string
+          format: date
+          nullable: true
+        gender:
+          type: string
+          nullable: true
+          enum: [male, female, other]
+
+    SchoolLookupData:
+      type: object
+      properties:
+        npsn: { type: string }
+        sekolah: { type: string }
+        propinsi: { type: string, nullable: true }
+        kabupaten_kota: { type: string, nullable: true }
+        kecamatan: { type: string, nullable: true }
+        bentuk: { type: string, nullable: true }
+        status: { type: string, nullable: true }
+        alamat_jalan: { type: string, nullable: true }
+
+    SchoolLookupEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            source:
+              type: string
+              enum: [database, api]
+            sekolah:
+              $ref: '#/components/schemas/SchoolLookupData'
+
+    Subject:
+      type: object
+      properties:
+        id: { type: integer }
+        uuid: { type: string, format: uuid }
+        sekolah_id: { type: integer }
+        name: { type: string }
+        code: { type: string, nullable: true }
+        description: { type: string, nullable: true }
+        is_active: { type: boolean }
+        questions_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    SubjectInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          maxLength: 255
+        code:
+          type: string
+          maxLength: 30
+          nullable: true
+        description:
+          type: string
+          nullable: true
+        is_active:
+          type: boolean
+          default: true
+
+    SubjectEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Subject'
+
+    SubjectListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Subject'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    Kelas:
+      type: object
+      properties:
+        id: { type: integer }
+        sekolah_id: { type: integer }
+        name: { type: string }
+        code: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+
+    KelasInput:
+      type: object
+      required: [name]
+      properties:
+        name:
+          type: string
+          maxLength: 100
+        code:
+          type: string
+          maxLength: 30
+          nullable: true
+
+    KelasEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Kelas'
+
+    KelasListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Kelas'
+
+    # ── Question ──────────────────────────────────────────────
+    ImageAsset:
+      type: object
+      required: [url]
+      properties:
+        url:
+          type: string
+          format: uri
+        target:
+          type: string
+          enum: [question, option_a, option_b, option_c, option_d, option_e]
+          default: question
+        alt:
+          type: string
+          nullable: true
+
+    Question:
+      type: object
+      properties:
+        id: { type: integer }
+        uuid: { type: string, format: uuid }
+        sekolah_id: { type: integer }
+        subject_id: { type: integer, nullable: true }
+        user_id: { type: integer }
+        import_id: { type: integer, nullable: true }
+        class_level: { type: string, nullable: true }
+        topic: { type: string, nullable: true }
+        question_text: { type: string }
+        option_a: { type: string }
+        option_b: { type: string }
+        option_c: { type: string }
+        option_d: { type: string }
+        option_e: { type: string, nullable: true }
+        correct_option:
+          type: string
+          enum: [A, B, C, D, E]
+        explanation: { type: string, nullable: true }
+        difficulty:
+          type: string
+          nullable: true
+          enum: [mudah, sedang, sulit]
+        cognitive_level:
+          type: string
+          nullable: true
+          enum: [C1, C2, C3, C4, C5, C6]
+        is_shared: { type: boolean }
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageAsset'
+        question_image_url: { type: string, nullable: true }
+        option_a_image_url: { type: string, nullable: true }
+        option_b_image_url: { type: string, nullable: true }
+        option_c_image_url: { type: string, nullable: true }
+        option_d_image_url: { type: string, nullable: true }
+        option_e_image_url: { type: string, nullable: true }
+        text_hash: { type: string, nullable: true }
+        owner:
+          $ref: '#/components/schemas/User'
+        exams:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExamSummary'
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    QuestionInput:
+      type: object
+      required: [exam_ids, question_text, option_a, option_b, option_c, option_d, correct_option]
+      properties:
+        exam_ids:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+        question_text:
+          type: string
+        option_a:
+          type: string
+        option_b:
+          type: string
+        option_c:
+          type: string
+        option_d:
+          type: string
+        option_e:
+          type: string
+          nullable: true
+        correct_option:
+          type: string
+          enum: [A, B, C, D, E]
+        explanation:
+          type: string
+          nullable: true
+        difficulty:
+          type: string
+          nullable: true
+          enum: [mudah, sedang, sulit]
+        cognitive_level:
+          type: string
+          nullable: true
+          enum: [C1, C2, C3, C4, C5, C6]
+        topic:
+          type: string
+          nullable: true
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageAsset'
+
+    QuestionEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Question'
+
+    QuestionListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Question'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    ImageUploadRequest:
+      type: object
+      required: [image]
+      properties:
+        image:
+          type: string
+          description: Data URL base64, contoh `data:image/png;base64,...`.
+
+    ImageEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            url:
+              type: string
+              format: uri
+
+    # ── Exam ──────────────────────────────────────────────────
+    ExamSummary:
+      type: object
+      properties:
+        id: { type: integer }
+        title: { type: string }
+        subject_name: { type: string }
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        is_active: { type: boolean }
+
+    Exam:
+      type: object
+      properties:
+        id: { type: integer }
+        uuid: { type: string, format: uuid }
+        sekolah_id: { type: integer }
+        user_id: { type: integer }
+        subject_name: { type: string }
+        title: { type: string }
+        description: { type: string, nullable: true }
+        token:
+          type: string
+          description: 6 karakter uppercase.
+        start_time: { type: string, format: date-time }
+        end_time: { type: string, format: date-time }
+        duration:
+          type: integer
+          description: Durasi dalam menit.
+        total_questions: { type: integer }
+        questions_per_student: { type: integer }
+        is_active: { type: boolean }
+        is_collaborative: { type: boolean }
+        questions_count: { type: integer }
+        classes:
+          type: array
+          items:
+            $ref: '#/components/schemas/Kelas'
+        teachers:
+          type: array
+          items:
+            $ref: '#/components/schemas/User'
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    ExamInput:
+      type: object
+      required:
+        [subject_name, kelas_ids, title, start_time, end_time, duration, total_questions, questions_per_student]
+      properties:
+        subject_name:
+          type: string
+          maxLength: 255
+        kelas_ids:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+        teacher_ids:
+          type: array
+          items:
+            type: integer
+        title:
+          type: string
+          maxLength: 255
+        description:
+          type: string
+          nullable: true
+        start_time:
+          type: string
+          format: date-time
+        end_time:
+          type: string
+          format: date-time
+        duration:
+          type: integer
+          minimum: 1
+        total_questions:
+          type: integer
+          minimum: 1
+        questions_per_student:
+          type: integer
+          minimum: 1
+          description: Harus lebih kecil dari `total_questions`.
+
+    ExamEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Exam'
+
+    ExamListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Exam'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    ExamStatusEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            is_active:
+              type: boolean
+            message:
+              type: string
+
+    TokenEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            token:
+              type: string
+
+    # ── Student ───────────────────────────────────────────────
+    Student:
+      type: object
+      properties:
+        id: { type: integer }
+        sekolah_id: { type: integer }
+        user_id: { type: integer, nullable: true }
+        nisn: { type: string, nullable: true }
+        full_name: { type: string }
+        kelas: { type: string, nullable: true }
+        phone: { type: string, nullable: true }
+        nik: { type: string, nullable: true }
+        religion: { type: string, nullable: true }
+        gender:
+          type: string
+          nullable: true
+          enum: [Laki-laki, Perempuan]
+        birth_place: { type: string, nullable: true }
+        birth_date: { type: string, format: date, nullable: true }
+        birth_village: { type: string, nullable: true }
+        birth_district: { type: string, nullable: true }
+        father_name: { type: string, nullable: true }
+        mother_name: { type: string, nullable: true }
+        guardian_name: { type: string, nullable: true }
+        parent_phone: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    StudentInput:
+      type: object
+      required: [full_name]
+      properties:
+        nisn:
+          type: string
+          maxLength: 20
+          nullable: true
+        full_name:
+          type: string
+          maxLength: 255
+        kelas:
+          type: string
+          maxLength: 50
+          nullable: true
+        phone:
+          type: string
+          maxLength: 30
+          nullable: true
+        nik:
+          type: string
+          maxLength: 20
+          nullable: true
+        religion:
+          type: string
+          maxLength: 30
+          nullable: true
+        gender:
+          type: string
+          nullable: true
+          enum: [Laki-laki, Perempuan]
+        birth_place:
+          type: string
+          maxLength: 255
+          nullable: true
+        birth_date:
+          type: string
+          format: date
+          nullable: true
+        birth_village:
+          type: string
+          maxLength: 255
+          nullable: true
+        birth_district:
+          type: string
+          maxLength: 255
+          nullable: true
+        father_name:
+          type: string
+          maxLength: 255
+          nullable: true
+        mother_name:
+          type: string
+          maxLength: 255
+          nullable: true
+        guardian_name:
+          type: string
+          maxLength: 255
+          nullable: true
+        parent_phone:
+          type: string
+          maxLength: 30
+          nullable: true
+
+    StudentEnvelope:
+      type: object
+      properties:
+        data:
+          $ref: '#/components/schemas/Student'
+
+    StudentListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/Student'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    PublicStudent:
+      type: object
+      properties:
+        nisn: { type: string, nullable: true }
+        nama_lengkap: { type: string }
+        nomor_telpon: { type: string, nullable: true }
+        nik: { type: string, nullable: true }
+        agama: { type: string, nullable: true }
+        jenis_kelamin: { type: string, nullable: true }
+        tempat_lahir: { type: string, nullable: true }
+        tanggal_lahir: { type: string, format: date, nullable: true }
+        desa_lahir: { type: string, nullable: true }
+        kecamatan_lahir: { type: string, nullable: true }
+        nama_ayah: { type: string, nullable: true }
+        nama_ibu: { type: string, nullable: true }
+        nama_wali: { type: string, nullable: true }
+        no_hp_orang_tua: { type: string, nullable: true }
+        kelas: { type: string, nullable: true }
+
+    PublicStudentListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/PublicStudent'
+
+    # ── Import ────────────────────────────────────────────────
+    ImportQuestionRow:
+      type: object
+      required: [question_text, option_a, option_b, option_c, option_d, correct_answer]
+      properties:
+        question_text: { type: string }
+        option_a: { type: string }
+        option_b: { type: string }
+        option_c: { type: string }
+        option_d: { type: string }
+        option_e: { type: string, nullable: true }
+        correct_answer:
+          type: string
+          enum: [A, B, C, D, E]
+        explanation: { type: string, nullable: true }
+        difficulty:
+          type: string
+          nullable: true
+          enum: [mudah, sedang, sulit]
+        cognitive_level:
+          type: string
+          nullable: true
+          enum: [C1, C2, C3, C4, C5, C6]
+        topic: { type: string, nullable: true }
+        images:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImageAsset'
+        question_image_url: { type: string, nullable: true }
+        option_a_image_url: { type: string, nullable: true }
+        option_b_image_url: { type: string, nullable: true }
+        option_c_image_url: { type: string, nullable: true }
+        option_d_image_url: { type: string, nullable: true }
+        option_e_image_url: { type: string, nullable: true }
+
+    ImportQuestionsRequest:
+      type: object
+      required: [exam_id, rows]
+      properties:
+        exam_id:
+          type: integer
+        rows:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ImportQuestionRow'
+
+    ImportStudentRow:
+      allOf:
+        - $ref: '#/components/schemas/StudentInput'
+      description: Sama dengan StudentInput, `full_name` wajib.
+
+    ImportStudentsRequest:
+      type: object
+      required: [rows]
+      properties:
+        rows:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ImportStudentRow'
+
+    ImportResultEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            success_count: { type: integer }
+            failed_count: { type: integer }
+            errors:
+              type: array
+              items:
+                type: string
+            message: { type: string }
+
+    ImportSummary:
+      type: object
+      properties:
+        id: { type: integer }
+        uuid: { type: string, format: uuid }
+        sekolah_id: { type: integer }
+        user_id: { type: integer }
+        exam_id: { type: integer, nullable: true }
+        file_name: { type: string, nullable: true }
+        status:
+          type: string
+          enum: [preview, completed, cancelled]
+        total_rows: { type: integer }
+        success_count: { type: integer }
+        failed_count: { type: integer }
+        created_at: { type: string, format: date-time }
+
+    ImportListEnvelope:
+      type: object
+      properties:
+        data:
+          type: array
+          items:
+            $ref: '#/components/schemas/ImportSummary'
+        meta:
+          $ref: '#/components/schemas/PaginationMeta'
+
+    # ── API Key ───────────────────────────────────────────────
+    ApiKey:
+      type: object
+      properties:
+        id: { type: integer }
+        sekolah_id: { type: integer }
+        api_key: { type: string }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+
+    ApiKeyEnvelope:
+      type: object
+      properties:
+        data:
+          allOf:
+            - $ref: '#/components/schemas/ApiKey'
+          nullable: true
+
+    # ── Bulk ──────────────────────────────────────────────────
+    BulkIdsRequest:
+      type: object
+      required: [ids]
+      properties:
+        ids:
+          type: array
+          minItems: 1
+          items:
+            type: integer
+
+    BulkResultEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            affected: { type: integer }
+            message: { type: string }
+
+    # ── Dashboard ─────────────────────────────────────────────
+    DashboardEnvelope:
+      type: object
+      properties:
+        data:
+          type: object
+          properties:
+            total_questions: { type: integer }
+            total_exams: { type: integer }
+            total_students: { type: integer }
+            total_classes: { type: integer }
+            questions_by_difficulty:
+              type: object
+              additionalProperties:
+                type: integer
+              example:
+                mudah: 40
+                sedang: 30
+                sulit: 10
+            exams_by_subject:
+              type: array
+              items:
+                type: object
+                properties:
+                  subject_name: { type: string }
+                  exam_count: { type: integer }
+                  question_count: { type: integer }
