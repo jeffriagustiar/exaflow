@@ -3,6 +3,7 @@ import { Hono } from 'hono';
 import { serve } from '@hono/node-server';
 import { createEnv } from './env';
 import { db, sql } from './db/client';
+import authRoute from './routes/auth';
 
 const app = new Hono();
 
@@ -27,33 +28,26 @@ app.get('/env-check', (c) => {
   });
 });
 
-// Cek koneksi database (butuh DATABASE_URL & Supabase aktif)
+// Cek koneksi database
 app.get('/db-test', async (c) => {
   if (!sql) {
     return c.json(
-      {
-        database: 'not_configured',
-        message: 'DATABASE_URL belum diatur. Silakan isi di .env.',
-      },
+      { database: 'not_configured', message: 'DATABASE_URL belum diatur.' },
       503
     );
   }
-
   try {
     const result = await sql`SELECT 1 AS ok`;
     return c.json({ database: 'connected', result });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error('❌ DB test error:', message);
-    return c.json(
-      {
-        database: 'error',
-        message,
-      },
-      500
-    );
+    return c.json({ database: 'error', message }, 500);
   }
 });
+
+// Auth routes
+app.route('/auth', authRoute);
 
 const port = Number(process.env.PORT) || 8787;
 
@@ -64,4 +58,4 @@ serve({
 
 console.log(`🚀 ExaFlow API berjalan di http://localhost:${port}`);
 console.log(`   Health : http://localhost:${port}/health`);
-console.log(`   Env    : http://localhost:${port}/env-check`);
+console.log(`   Auth   : http://localhost:${port}/auth/firebase`);

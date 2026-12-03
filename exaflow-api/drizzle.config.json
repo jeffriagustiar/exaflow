@@ -1,0 +1,9 @@
+{
+  "$schema": "https://drizzle.dev/schema.json",
+  "out": "./drizzle/migrations",
+  "schema": "./src/db/schema.ts",
+  "dialect": "postgresql",
+  "dbCredentials": {
+    "url": "postgresql://postgres.xxethyxbumdezyppwytq:kodekunci123@aws-0-ap-southeast-1.pooler.supabase.com:6543/postgres?sslmode=require"
+  }
+}

@@ -1,4 +1,14 @@
-import { pgTable, serial, varchar, timestamp, boolean } from 'drizzle-orm/pg-core';
+import {
+  pgTable,
+  serial,
+  varchar,
+  timestamp,
+  boolean,
+  text,
+  integer,
+  jsonb,
+  bigint,
+} from 'drizzle-orm/pg-core';
 
 export const users = pgTable('users', {
   id: serial('id').primaryKey(),
@@ -16,4 +26,32 @@ export const users = pgTable('users', {
   profileCompleted: boolean('profile_completed').default(false).notNull(),
   createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const refreshTokens = pgTable('refresh_tokens', {
+  id: serial('id').primaryKey(),
+  userId: bigint('user_id', { mode: 'number' })
+    .references(() => users.id)
+    .notNull(),
+  tokenHash: varchar('token_hash', { length: 64 }).unique().notNull(),
+  userAgent: text('user_agent'),
+  ipAddress: varchar('ip_address', { length: 45 }),
+  expiresAt: timestamp('expires_at', { withTimezone: true }).notNull(),
+  revokedAt: timestamp('revoked_at', { withTimezone: true }),
+  replacedBy: bigint('replaced_by', { mode: 'number' }),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
+});
+
+export const auditLogs = pgTable('audit_logs', {
+  id: serial('id').primaryKey(),
+  sekolahId: varchar('sekolah_id', { length: 30 }),
+  userId: bigint('user_id', { mode: 'number' }),
+  action: varchar('action', { length: 100 }).notNull(),
+  entityType: varchar('entity_type', { length: 50 }),
+  entityId: bigint('entity_id', { mode: 'number' }),
+  before: jsonb('before'),
+  after: jsonb('after'),
+  ipAddress: varchar('ip_address', { length: 45 }),
+  userAgent: text('user_agent'),
+  createdAt: timestamp('created_at', { withTimezone: true }).defaultNow().notNull(),
 });
